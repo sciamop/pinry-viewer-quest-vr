@@ -1,5 +1,5 @@
 # Pinry VR Gallery - Quest 2 WebXR Viewer
-
+<img src="https://pinry.whistlehog.com/media/7/b/7b802503034243c2f9e2ade00634f420/Untitled_video_-_Made_with_Clipchamp_2.gif">
 A WebXR-powered virtual reality gallery for browsing your Pinry image collection on Meta Quest 2. Experience your pinned images in an immersive 3D environment with smooth scrolling, interactive selection, and high-quality texture loading.
 
 ## Features
