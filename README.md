@@ -21,7 +21,7 @@ A WebXR-powered virtual reality gallery for browsing your Pinry image collection
 
 ## Quick Start
 
-1. **Host the file**: Place `index.html` on a web server accessible from your Quest 2
+1. **Host the file**: Place `index.html` on a web server accessible from your Quest 2 AND on the domain/webserver that you host Pinry! 
 2. **Open in Quest**: Navigate to the URL in the Quest 2 browser
 3. **Enter VR**: The browser should prompt you to enter VR mode
 4. **Start browsing**: Your pins will load automatically
