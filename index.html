@@ -1,0 +1,1378 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Pinry VR Gallery</title>
+  <style>
+    html, body { margin:0; height:100%; background:#111; }
+    #overlay { position:fixed; inset:12px; color:#eee; font-family:system-ui, -apple-system, Segoe UI, Roboto, sans-serif; z-index:10; max-width:320px; }
+    #overlay a { color:#9cf; text-decoration:none; }
+    #msg { font-size:12px; opacity:.85 }
+    #log { margin-top:8px; max-height:132px; overflow-y:auto; font-size:11px; line-height:1.35; background:rgba(0,0,0,.35); padding:8px; border-radius:6px; border:1px solid rgba(255,255,255,.08); }
+    #log div { margin-bottom:4px; word-break:break-word; }
+    #log div[data-level="warn"] { color:#f9c86a; }
+    #log div[data-level="error"] { color:#ff8080; }
+  </style>
+</head>
+<body>
+  <div id="overlay">
+    <div><strong>Pinry VR Gallery</strong> — Quest 2 (WebXR)</div>
+    <div id="msg">Thumbstick scrolls, trigger selects, squeeze sends back.</div>
+    <div id="log"></div>
+  </div>
+  <script type="module">
+    import * as BABYLON from 'https://cdn.jsdelivr.net/npm/@babylonjs/core@7.12.0/+esm';
+
+    // ======== Overlay logging ========
+    const msgEl = document.getElementById('msg');
+    const logEl = document.getElementById('log');
+
+    const stringifyArgs = (args) => args.map((value) => {
+      if (value instanceof Error) return `${value.name}: ${value.message}`;
+      if (typeof value === 'object') {
+        try { return JSON.stringify(value); } catch (_) { return String(value); }
+      }
+      return String(value);
+    }).join(' ');
+
+    function appendLog(level, message) {
+      if (!logEl) return;
+      const line = document.createElement('div');
+      line.dataset.level = level;
+      line.textContent = `[${level}] ${message}`;
+      logEl.appendChild(line);
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    function setStatus(text) {
+      msgEl.textContent = text;
+      appendLog('status', text);
+    }
+
+    const originalWarn = console.warn.bind(console);
+    console.warn = (...args) => {
+      originalWarn(...args);
+      appendLog('warn', stringifyArgs(args));
+    };
+
+    const originalError = console.error.bind(console);
+    console.error = (...args) => {
+      originalError(...args);
+      appendLog('error', stringifyArgs(args));
+    };
+
+    appendLog('info', 'Overlay logger initialized.');
+    appendLog('status', msgEl.textContent);
+    appendLog('status', 'If you do NOT see the controller rays, the Quest browser isn’t sending poses.');
+
+    // ======== Config ========
+    const PINRY_BASE = window.location.origin;
+    const BOARD = null;
+    const TOKEN = null;
+    const USE_THUMBS = true;
+    const PLACEHOLDER_URL = 'https://pinry.whistlehog.com/media/a/4/a4197c62125a6a9aba9d3c24948aae4c/2945899-64.png';
+    let pins = [];
+
+    // ======== Babylon.js scene ========
+    const canvas = document.createElement('canvas');
+    canvas.id = 'renderCanvas';
+    canvas.style.width = '100%'; 
+    canvas.style.height = '100%';
+    canvas.style.touchAction = 'none';
+    document.body.appendChild(canvas);
+
+    const engine = new BABYLON.Engine(canvas, true, { preserveDrawingBuffer:true, stencil:true });
+    const scene = new BABYLON.Scene(engine);
+    scene.clearColor = new BABYLON.Color4(0.07, 0.07, 0.07, 1);
+
+    const pedestalPosition = new BABYLON.Vector3(0, 1.6, 0.2);
+    const camera = new BABYLON.UniversalCamera('camera', pedestalPosition.clone(), scene);
+    camera.setTarget(new BABYLON.Vector3(0, 1.6, -1));
+    camera.speed = 0.15;
+    camera.attachControl(canvas, true);
+
+    const hemi = new BABYLON.HemisphericLight('hemi', new BABYLON.Vector3(0, 1, 0), scene);
+    hemi.intensity = 0.8;
+    hemi.diffuse = new BABYLON.Color3(1, 1, 1);
+    hemi.groundColor = new BABYLON.Color3(0.2, 0.2, 0.4);
+
+    const dir = new BABYLON.DirectionalLight('dir', new BABYLON.Vector3(-0.3, -1, 0.25), scene);
+    dir.intensity = 0.6;
+
+    const ROOM_DIFFUSE_COLOR = new BABYLON.Color3(0.77, 0.77, 0.77);
+    const ROOM_EMISSIVE_COLOR = new BABYLON.Color3(0.05, 0.06, 0.08);
+    const ROOM_TEXTURE_URL = 'https://pinry.whistlehog.com/media/8/b/8bdb12194f2a9f7af93a5981fe3406fd/thumbnail.jpg';
+    const ROOM_TEXTURE_USCALE = 3.1;
+    const ROOM_TEXTURE_VSCALE = 3.4;
+    const ROOM_TEXTURE_INTENSITY = 0.35;
+
+    const room = BABYLON.MeshBuilder.CreateBox('room', { size:10 }, scene);
+    room.position.y = 1.5;
+    room.material = new BABYLON.StandardMaterial('roomMat', scene);
+    room.material.diffuseColor = ROOM_DIFFUSE_COLOR;
+    room.material.specularColor = BABYLON.Color3.Black();
+    room.material.backFaceCulling = false;
+    room.material.disableLighting = false;
+    room.sideOrientation = BABYLON.Mesh.BACKSIDE;
+
+    const roomTexture = new BABYLON.Texture(ROOM_TEXTURE_URL, scene, false, true, BABYLON.Texture.TRILINEAR_SAMPLINGMODE);
+    roomTexture.wrapU = BABYLON.Texture.WRAP_ADDRESSMODE;
+    roomTexture.wrapV = BABYLON.Texture.WRAP_ADDRESSMODE;
+    room.material.diffuseTexture = roomTexture;
+    room.material.diffuseTexture.uScale = ROOM_TEXTURE_USCALE;
+    room.material.diffuseTexture.vScale = ROOM_TEXTURE_VSCALE;
+    room.material.diffuseTexture.level = ROOM_TEXTURE_INTENSITY;
+    room.material.emissiveColor = ROOM_EMISSIVE_COLOR;
+
+    const floor = BABYLON.MeshBuilder.CreateDisc('floor', { radius:0.6, tessellation:48 }, scene);
+    floor.rotation.x = Math.PI / 2;
+    floor.position.y = 0.001;
+    const floorMat = new BABYLON.StandardMaterial('floorMat', scene);
+    floorMat.diffuseColor = new BABYLON.Color3(0.13, 0.13, 0.13);
+    floorMat.specularColor = BABYLON.Color3.Black();
+    floor.material = floorMat;
+
+    const floorRing = BABYLON.MeshBuilder.CreateDisc('floorRing', { radius:1.4, tessellation:64 }, scene);
+    floorRing.rotation.x = Math.PI / 2;
+    floorRing.position.y = -0.002;
+    const floorRingMat = new BABYLON.StandardMaterial('floorRingMat', scene);
+    floorRingMat.diffuseColor = new BABYLON.Color3(0.25, 0.33, 0.4);
+    floorRingMat.emissiveColor = BABYLON.Color3.Black();
+    floorRingMat.specularColor = BABYLON.Color3.Black(); 
+    floorRingMat.alpha = 0.35;
+    floorRing.material = floorRingMat;
+
+    const framesRoot = new BABYLON.TransformNode('framesRoot', scene);
+
+    const placeholderMat = new BABYLON.StandardMaterial('placeholder', scene);
+    placeholderMat.diffuseTexture = new BABYLON.Texture(PLACEHOLDER_URL, scene, false, true, BABYLON.Texture.TRILINEAR_SAMPLINGMODE);
+    placeholderMat.diffuseTexture.hasAlpha = true;
+    placeholderMat.emissiveColor = new BABYLON.Color3(0.25, 0.25, 0.25);
+    placeholderMat.specularColor = BABYLON.Color3.Black();
+    placeholderMat.backFaceCulling = false;
+
+    const BORDER_DEFAULT = BABYLON.Color3.FromHexString('#3f4a57');
+    const BORDER_HOVER = BABYLON.Color3.FromHexString('#ffc978');
+    const BORDER_PULL = BABYLON.Color3.FromHexString('#fff1c0');
+
+    const FRAME_W = 0.7;
+    const FRAME_H = 0.45;
+    const GAP = 0.09;
+    const COLS = 6;
+    const ROWS = 6;
+    const PAGE_SIZE = COLS * ROWS;
+    const FETCH_MULTIPLIER = 2;
+    const FETCH_SIZE = PAGE_SIZE * FETCH_MULTIPLIER;
+    const WALL_RADIUS = 2.35;
+    const WALL_ARC = Math.PI * 0.95;
+    const pullTarget = new BABYLON.TransformNode('pullTarget', scene);
+    pullTarget.position = pedestalPosition.clone();
+    pullTarget.position.z -= 0.6;
+    const PULL_TARGET = pullTarget.position;
+    const VIEW_HEIGHT = ROWS * (FRAME_H + GAP);
+    const MAX_FULL_TEXTURES = 3;
+    const LOADING_SPIN_SPEED = Math.PI * 1.8;
+    const PULL_DELAY_MS = 100;
+    const SUPER_SCALE = 4;
+    const SUPER_PULLBACK = 0.675;
+
+    let totalPins = null;
+    let nextOffset = 0;
+    let loadingMore = false;
+    let scrollOffset = 0;
+    let targetScrollOffset = 0;
+    let scrollVelocity = 0;
+    let maxScroll = 0;
+    const SCROLL_SPEED = 1.8;
+    const MAX_SCROLL_SPEED = 3.5;
+    const SCROLL_SMOOTHNESS = 9;
+    const VISIBILITY_MARGIN = VIEW_HEIGHT * 0.75;
+
+    const framePool = [];
+    const visibleFrames = new Map();
+    const fullLoadQueue = [];
+    let activeFullLoads = 0;
+    let layoutCache = [];
+    let frameIdCounter = 0;
+
+    const tmpV0 = new BABYLON.Vector3();
+    const tmpV1 = new BABYLON.Vector3();
+    const tmpV2 = new BABYLON.Vector3(); // Will be reused for lookAt target
+    const tmpPickOrigin = new BABYLON.Vector3();
+    const tmpPickDir = new BABYLON.Vector3();
+
+    let activeFrame = null;
+    let hoveredFrame = null;
+    const animatingFrames = new Set();
+    let pendingPullTimer = null;
+    const pendingHighRes = new Set();
+
+    const loadingMat = new BABYLON.StandardMaterial('loadingMat', scene);
+    loadingMat.diffuseColor = BABYLON.Color3.FromHexString('#ffc978');
+    loadingMat.emissiveColor = BABYLON.Color3.FromHexString('#ffcf89').scale(0.8);
+    loadingMat.specularColor = BABYLON.Color3.Black();
+    loadingMat.alpha = 0.9;
+
+    const reticle = BABYLON.MeshBuilder.CreateDisc('reticle', { radius:0.018, tessellation:48 }, scene);
+    reticle.rotation.x = Math.PI / 2;
+    reticle.isVisible = false;
+    reticle.renderingGroupId = 2;
+    const reticleMat = new BABYLON.StandardMaterial('reticleMat', scene);
+    reticleMat.diffuseColor = BABYLON.Color3.White();
+    reticleMat.emissiveColor = new BABYLON.Color3(0.9, 0.9, 1.0);
+    reticleMat.alpha = 0.85;
+    reticleMat.specularColor = BABYLON.Color3.Black();
+    reticle.material = reticleMat;
+
+    function makeFrameNode() {
+      const id = frameIdCounter++;
+      const root = new BABYLON.TransformNode(`frame_${id}`, scene);
+
+      const borderMat = new BABYLON.StandardMaterial(`borderMat_${id}`, scene);
+      borderMat.diffuseColor = BORDER_DEFAULT.clone();
+      borderMat.specularColor = BABYLON.Color3.Black();
+      borderMat.alpha = 0.9;
+
+      const imagePlane = BABYLON.MeshBuilder.CreatePlane(`framePlane_${id}`, { width:FRAME_W, height:FRAME_H }, scene);
+      imagePlane.material = placeholderMat;
+      imagePlane.parent = root;
+      imagePlane.rotate(BABYLON.Axis.Y, Math.PI, BABYLON.Space.LOCAL);
+      imagePlane.metadata = { frameRoot: root };
+
+      const loadingPlane = BABYLON.MeshBuilder.CreateDisc(`frameLoading_${id}`, { radius:0.01, tessellation:32 }, scene);
+      loadingPlane.material = loadingMat;
+      loadingPlane.position = new BABYLON.Vector3((FRAME_W / 2) - 0.08, (FRAME_H / 2) - 0.08, -0.02);
+      loadingPlane.parent = root;
+      loadingPlane.rotate(BABYLON.Axis.Y, Math.PI, BABYLON.Space.LOCAL);
+      loadingPlane.isVisible = false;
+
+      const borderPlane = BABYLON.MeshBuilder.CreatePlane(`frameBorder_${id}`, { width:FRAME_W + 0.04, height:FRAME_H + 0.04 }, scene);
+      borderPlane.position.z = -0.002;
+      borderPlane.material = borderMat;
+      borderPlane.parent = root;
+      borderPlane.rotate(BABYLON.Axis.Y, Math.PI, BABYLON.Space.LOCAL);
+      borderPlane.metadata = { frameRoot: root };
+
+      root.metadata = {
+        serial: id,
+        image: imagePlane,
+        border: borderPlane,
+        borderMat,
+        pin: null,
+        height: FRAME_H,
+        pull: null,
+        loading: true,
+        baseScale: new BABYLON.Vector3(1, 1, 1),
+        homePosition: null,
+        homeRotation: null,
+        currentMaterial: placeholderMat,
+        thumbToken: null,
+        standardToken: null,
+        fullToken: null,
+        thumbLoaded: false,
+        standardLoaded: false,
+        fullLoaded: false,
+        textureQuality: 'placeholder',
+        fullQueued: false,
+        fullLoading: false,
+        originalParent: null,
+        detached: false,
+        loadingIndicator: loadingPlane,
+        standardLoaded: false,
+        superSelected: false,
+        superProgress: 0,
+        superTarget: 0
+      };
+
+      return root;
+    }
+
+    function disposeMaterial(material) {
+      if (!material || material === placeholderMat) return;
+      if (material.diffuseTexture) {
+        material.diffuseTexture.dispose();
+      }
+      material.dispose();
+    }
+
+    function applyImageMaterial(frame, material) {
+      if (!frame?.metadata?.image) return;
+      const plane = frame.metadata.image;
+      const current = plane.material;
+      if (current && current !== material && current !== placeholderMat) disposeMaterial(current);
+      plane.material = material;
+      frame.metadata.currentMaterial = material;
+    }
+
+    function setFrameToPlaceholder(frame) {
+      applyImageMaterial(frame, placeholderMat);
+      if (frame?.metadata) {
+        frame.metadata.textureQuality = 'placeholder';
+        updatePlaceholderVisibility(frame);
+      }
+    }
+
+    function updatePlaceholderVisibility(frame) { 
+      if (!frame?.metadata?.loadingIndicator) return;
+      frame.metadata.loadingIndicator.isVisible = frame.metadata.textureQuality === 'placeholder';
+    }
+
+    function acquireFrame() {
+      const frame = framePool.pop() || makeFrameNode();
+      frame.parent = framesRoot;
+      frame.setEnabled(true);
+      frame.metadata.pinIndex = null;
+      frame.metadata.pin = null;
+      frame.metadata.pull = null;
+      frame.metadata.loading = true;
+      frame.metadata.thumbToken = null;
+      frame.metadata.standardToken = null;
+      frame.metadata.fullToken = null;
+      frame.metadata.thumbLoaded = false;
+      frame.metadata.standardLoaded = false;
+      frame.metadata.fullLoaded = false;
+      frame.metadata.textureQuality = 'placeholder';
+      frame.metadata.fullQueued = false;
+      frame.metadata.fullLoading = false;
+      frame.metadata.originalParent = framesRoot;
+      frame.metadata.detached = false;
+      frame.metadata.standardLoaded = false;
+      frame.metadata.superSelected = false;
+      frame.metadata.superProgress = 0;
+      frame.metadata.superTarget = 0;
+      setFrameToPlaceholder(frame);
+      applyBorderState(frame);
+      return frame;
+    }
+
+    function releaseFrame(index) {
+      const frame = visibleFrames.get(index);
+      if (!frame) return;
+
+      visibleFrames.delete(index);
+      if (hoveredFrame === frame) setHoveredFrame(null);
+      if (activeFrame === frame) {
+        resetFrame(frame);
+        activeFrame = null;
+      }
+
+      dequeueFullLoad(frame);
+      if (frame.metadata.fullLoading) {
+        frame.metadata.fullLoading = false;
+        activeFullLoads = Math.max(0, activeFullLoads - 1);
+        processFullLoadQueue();
+      }
+
+      if (frame.metadata.detached && frame.metadata.originalParent) {
+        frame.setParent(frame.metadata.originalParent);
+      }
+      frame.metadata.detached = false;
+      frame.metadata.originalParent = framesRoot;
+
+      frame.metadata.thumbToken = null;
+      frame.metadata.standardToken = null;
+      frame.metadata.fullToken = null;
+      frame.metadata.pinIndex = null;
+      frame.metadata.pin = null;
+      frame.metadata.loading = false;
+      frame.metadata.pull = null;
+      frame.metadata.thumbLoaded = false;
+      frame.metadata.standardLoaded = false;
+      frame.metadata.fullLoaded = false;
+      frame.metadata.textureQuality = 'placeholder';
+      frame.metadata.fullQueued = false;
+      frame.metadata.fullLoading = false;
+      frame.metadata.standardLoaded = false;
+      setFrameToPlaceholder(frame);
+      applyBorderState(frame);
+      frame.setEnabled(false);
+      framePool.push(frame);
+      frame.metadata.superSelected = false;
+      frame.metadata.superProgress = 0;
+      frame.metadata.superTarget = 0;
+    }
+
+    function dequeueFullLoad(frame) {
+      const idx = fullLoadQueue.indexOf(frame);
+      if (idx !== -1) fullLoadQueue.splice(idx, 1);
+      if (frame?.metadata) frame.metadata.fullQueued = false;
+    }
+
+    function processFullLoadQueue() {
+      while (activeFullLoads < MAX_FULL_TEXTURES && fullLoadQueue.length) {
+        const frame = fullLoadQueue.shift();
+        if (!frame?.metadata) continue;
+        frame.metadata.fullQueued = false;
+        if (frame.metadata.fullLoaded || frame.metadata.fullLoading || !frame.metadata.pin) continue;
+
+        frame.metadata.fullLoading = true;
+        activeFullLoads += 1;
+        updatePlaceholderVisibility(frame);
+
+        loadPinTexture(frame, frame.metadata.pin, {
+          useThumb: false,
+          quality: 'full',
+          replaceImmediately: false,
+          onSuccess: () => {
+            frame.metadata.fullLoading = false;
+            updatePlaceholderVisibility(frame);
+            activeFullLoads = Math.max(0, activeFullLoads - 1);
+            processFullLoadQueue();
+          },
+          onError: () => {
+            frame.metadata.fullLoading = false;
+            updatePlaceholderVisibility(frame);
+            activeFullLoads = Math.max(0, activeFullLoads - 1);
+            processFullLoadQueue();
+          }
+        });
+      }
+    }
+
+    function queueHighResLoad(frame, { priority = false } = {}) {
+      if (!frame?.metadata) return;
+      if (frame.metadata.fullLoaded || frame.metadata.fullLoading) return;
+
+      if (!frame.metadata.fullQueued) {
+        if (priority) {
+          fullLoadQueue.unshift(frame);
+        } else {
+          fullLoadQueue.push(frame);
+        }
+        frame.metadata.fullQueued = true;
+      } else if (priority) {
+        dequeueFullLoad(frame);
+        fullLoadQueue.unshift(frame);
+        frame.metadata.fullQueued = true;
+      }
+
+      processFullLoadQueue();
+    }
+
+    function shuffleArray(array) {
+      for (let i = array.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [array[i], array[j]] = [array[j], array[i]];
+      }
+    }
+
+    function applyBorderState(frame) {
+      if (!frame || !frame.metadata) return;
+      const mat = frame.metadata.borderMat;
+      if (!mat) return;
+      if (frame === activeFrame) {
+        mat.diffuseColor = BORDER_PULL.clone();
+        mat.alpha = 1;
+        mat.emissiveColor = BORDER_PULL.scale(0.4);
+      } else if (frame === hoveredFrame) {
+        mat.diffuseColor = BORDER_HOVER.clone();
+        mat.alpha = 1;
+        mat.emissiveColor = BORDER_HOVER.scale(0.35);
+      } else {
+        mat.diffuseColor = BORDER_DEFAULT.clone();
+        mat.alpha = 0.9;
+        mat.emissiveColor = BABYLON.Color3.Black();
+      }
+    }
+
+    function setHoveredFrame(frame) {
+      if (hoveredFrame === frame) return;
+      const previous = hoveredFrame;
+      hoveredFrame = frame;
+      if (previous && previous !== activeFrame) applyBorderState(previous);
+      if (hoveredFrame && hoveredFrame !== activeFrame) applyBorderState(hoveredFrame);
+    }
+
+    function layoutFrames(items) {
+      if (activeFrame) {
+        resetFrame(activeFrame, true);
+        activeFrame = null;
+      }
+      setHoveredFrame(null);
+
+      const startAngle = COLS > 1 ? -WALL_ARC / 2 : 0;
+      const angleStep = COLS > 1 ? WALL_ARC / (COLS - 1) : 0;
+      const topY = 1.9;
+      const columnHeights = Array(COLS).fill(0);
+      let maxColHeight = 0;
+
+      layoutCache = new Array(items.length);
+
+      items.forEach((item, index) => {
+        const column = index % COLS;
+        const angle = startAngle + column * angleStep;
+
+        const aspect = item.aspect && item.aspect > 0 ? item.aspect : 1;
+        let targetWidth = FRAME_W;
+        let targetHeight = targetWidth / aspect;
+        const minHeight = FRAME_H * 0.45;
+        const maxHeight = FRAME_H * 1.8;
+
+        if (targetHeight > maxHeight) {
+          const factor = maxHeight / targetHeight;
+          targetHeight *= factor;
+          targetWidth *= factor;
+        } else if (targetHeight < minHeight) {
+          const factor = minHeight / targetHeight;
+          targetHeight *= factor;
+          targetWidth *= factor;
+        }
+
+        if (targetWidth > FRAME_W) {
+          const factor = FRAME_W / targetWidth;
+          targetWidth *= factor;
+          targetHeight *= factor;
+        }
+
+        const scaleX = targetWidth / FRAME_W;
+        const scaleY = targetHeight / FRAME_H;
+
+        const accumulatedHeight = columnHeights[column];
+        const fy = topY - accumulatedHeight - targetHeight / 2;
+        const fx = Math.sin(angle) * WALL_RADIUS;
+        const fz = -Math.cos(angle) * WALL_RADIUS;
+
+        const position = new BABYLON.Vector3(fx, fy, fz);
+        const baseScale = new BABYLON.Vector3(1, scaleY, 1);
+
+        layoutCache[index] = {
+          column,
+          angle,
+          offset: accumulatedHeight,
+          height: targetHeight,
+          scaleY,
+          scaleX,
+          position,
+          baseScale: new BABYLON.Vector3(scaleX, scaleY, 1),
+          pin: item
+        };
+
+        columnHeights[column] += targetHeight + GAP;
+        if (columnHeights[column] > maxColHeight) maxColHeight = columnHeights[column];
+      });
+
+      const contentHeight = Math.max(0, maxColHeight) - GAP;
+      maxScroll = Math.max(0, contentHeight - VIEW_HEIGHT);
+      const clamped = BABYLON.Scalar.Clamp(scrollOffset, 0, maxScroll);
+      targetScrollOffset = BABYLON.Scalar.Clamp(targetScrollOffset, 0, maxScroll);
+      scrollOffset = BABYLON.Scalar.Clamp(clamped, 0, maxScroll);
+      framesRoot.position.y = scrollOffset;
+
+      Array.from(visibleFrames.keys()).forEach(index => {
+        if (index >= items.length) releaseFrame(index);
+      });
+
+      refreshVisibleFrames(true);
+    }
+
+    function loadPinTexture(frame, pin, { useThumb = false, quality = 'standard', replaceImmediately = true, onSuccess = null, onError = null } = {}) {
+      if (!frame?.metadata) return;
+      const thumbUrl = pin?.thumb_url || null;
+      const standardUrl = pin?.image_url || pin?.image || pin?.full_url || null;
+      const fullUrl = pin?.full_url || pin?.image || pin?.image_url || null;
+      const preferThumb = useThumb && !!thumbUrl;
+
+      let targetUrl = null;
+      if (preferThumb) {
+        targetUrl = thumbUrl;
+      } else if (quality === 'full') {
+        targetUrl = fullUrl || standardUrl || thumbUrl;
+      } else {
+        targetUrl = standardUrl || fullUrl || thumbUrl;
+      }
+
+      if (!targetUrl) {
+        frame.metadata.loading = false;
+        return;
+      }
+
+      const token = Symbol(`load_${frame.metadata.serial}_${quality}`);
+      const tokenKey = preferThumb ? 'thumbToken' : (quality === 'full' ? 'fullToken' : 'standardToken');
+      frame.metadata[tokenKey] = token;
+      frame.metadata.loading = true;
+      if (quality === 'standard') frame.metadata.standardLoaded = false;
+
+      if (replaceImmediately || !frame.metadata.currentMaterial || frame.metadata.currentMaterial === placeholderMat) {
+        setFrameToPlaceholder(frame);
+      }
+
+      const texture = new BABYLON.Texture(
+        targetUrl,
+        scene,
+        false,
+        true,
+        BABYLON.Texture.TRILINEAR_SAMPLINGMODE,
+        () => {
+          if (frame.metadata[tokenKey] !== token) {
+            texture.dispose();
+            return;
+          }
+
+          const material = new BABYLON.StandardMaterial(`material_${frame.metadata.serial}_${Date.now()}`, scene);
+          material.diffuseTexture = texture;
+          material.specularColor = BABYLON.Color3.Black();
+          material.emissiveColor = BABYLON.Color3.White().scale(0.02);
+          material.backFaceCulling = false;
+          if (material.diffuseTexture) {
+            material.diffuseTexture.gammaSpace = true;
+            material.diffuseTexture.hasAlpha = true;
+            material.diffuseTexture.wrapU = BABYLON.Texture.CLAMP_ADDRESSMODE;
+            material.diffuseTexture.wrapV = BABYLON.Texture.CLAMP_ADDRESSMODE;
+          }
+
+          applyImageMaterial(frame, material);
+          frame.metadata.loading = false;
+          frame.metadata[tokenKey] = null;
+          if (preferThumb) {
+            frame.metadata.thumbLoaded = true;
+            frame.metadata.textureQuality = 'thumb';
+          } else if (quality === 'full') {
+            frame.metadata.fullLoaded = true;
+            frame.metadata.fullLoading = false;
+            frame.metadata.textureQuality = 'full';
+            if (!pin?.thumb_url) frame.metadata.thumbLoaded = true;
+          } else {
+            frame.metadata.standardLoaded = true;
+            frame.metadata.textureQuality = 'standard';
+          }
+          updatePlaceholderVisibility(frame);
+          if (typeof onSuccess === 'function') onSuccess(frame, material);
+        },
+        (message, exception) => {
+          if (frame.metadata[tokenKey] !== token) {
+            texture.dispose();
+            return;
+          }
+          frame.metadata.loading = false;
+          frame.metadata[tokenKey] = null;
+          if (!preferThumb && quality === 'full') frame.metadata.fullLoading = false;
+          texture.dispose();
+          console.warn('Texture load failed', targetUrl, message || exception);
+          updatePlaceholderVisibility(frame);
+          if (typeof onError === 'function') onError(frame, message || exception);
+        }
+      );
+    }
+
+    function ensureHighResTexture(frame) {
+      queueHighResLoad(frame, { priority: true });
+    }
+
+    function configureFrameForIndex(frame, index, { reuseMaterial = false } = {}) {
+      const layout = layoutCache[index];
+      const pin = pins[index];
+      if (!layout || !pin) {
+        setFrameToPlaceholder(frame);
+        frame.metadata.loading = false;
+        return;
+      }
+
+      if (frame.metadata.detached && frame.metadata.originalParent) {
+        frame.setParent(frame.metadata.originalParent);
+        frame.metadata.detached = false;
+      }
+      frame.metadata.originalParent = framesRoot;
+      updatePlaceholderVisibility(frame);
+
+      const samePin = frame.metadata.pinIndex === index && frame.metadata.pin === pin;
+      const keepMaterial = reuseMaterial && samePin && frame.metadata.currentMaterial && frame.metadata.currentMaterial !== placeholderMat;
+
+      if (!samePin) {
+        if (frame.metadata.fullLoading) {
+          frame.metadata.fullLoading = false;
+          activeFullLoads = Math.max(0, activeFullLoads - 1);
+          processFullLoadQueue();
+        }
+        frame.metadata.thumbToken = null;
+        frame.metadata.standardToken = null;
+        frame.metadata.fullToken = null;
+        frame.metadata.thumbLoaded = false;
+        frame.metadata.fullLoaded = false;
+        frame.metadata.standardLoaded = false;
+        frame.metadata.textureQuality = 'placeholder';
+        frame.metadata.superSelected = false;
+        frame.metadata.superProgress = 0;
+        frame.metadata.superTarget = 0;
+        setFrameToPlaceholder(frame);
+      } else if (keepMaterial) {
+        frame.metadata.textureQuality = frame.metadata.textureQuality || 'standard';
+      }
+      dequeueFullLoad(frame);
+
+      frame.position.copyFrom(layout.position);
+      frame.scaling.copyFrom(layout.baseScale);
+      frame.metadata.baseScale = layout.baseScale.clone();
+      frame.metadata.height = layout.height;
+      frame.metadata.homePosition = layout.position.clone();
+      if (!frame.rotationQuaternion) frame.rotationQuaternion = new BABYLON.Quaternion();
+      frame.lookAt(new BABYLON.Vector3(0, frame.position.y, 0));
+      frame.metadata.homeRotation = frame.rotationQuaternion.clone();
+      frame.metadata.pinIndex = index;
+      frame.metadata.pin = pin;
+      frame.metadata.pull = null;
+
+      if (!samePin) {
+        frame.metadata.loading = true;
+      }
+
+      if (!keepMaterial) {
+        const shouldUseThumb = USE_THUMBS && !!pin.thumb_url;
+        loadPinTexture(frame, pin, { useThumb: shouldUseThumb, quality: 'standard', replaceImmediately: true });
+      } else {
+        frame.metadata.loading = false;
+        updatePlaceholderVisibility(frame);
+      }
+
+      updatePlaceholderVisibility(frame);
+      applyBorderState(frame);
+    }
+
+    function refreshVisibleFrames(forceUpdate = false) {
+      if (!layoutCache || !layoutCache.length) {
+        Array.from(visibleFrames.keys()).forEach(index => releaseFrame(index));
+        return;
+      }
+
+      const viewTop = Math.max(0, scrollOffset - VISIBILITY_MARGIN);
+      const viewBottom = scrollOffset + VIEW_HEIGHT + VISIBILITY_MARGIN;
+      const needed = new Set();
+
+      layoutCache.forEach((layout, index) => {
+        if (!layout) return;
+        const start = layout.offset;
+        const end = start + layout.height;
+        if (end < viewTop || start > viewBottom) return;
+        needed.add(index);
+      });
+
+      visibleFrames.forEach((frame, index) => {
+        if (!needed.has(index)) {
+          if (frame === activeFrame) return;
+          releaseFrame(index);
+        } else if (forceUpdate && frame !== activeFrame) {
+          configureFrameForIndex(frame, index, { reuseMaterial: true });
+        }
+      });
+
+      needed.forEach(index => {
+        if (visibleFrames.has(index)) return;
+        const frame = acquireFrame();
+        visibleFrames.set(index, frame);
+        configureFrameForIndex(frame, index);
+      });
+    }
+
+    function resetFrame(frame) {
+      if (!frame || !frame.metadata) return;
+      animatingFrames.delete(frame);
+      if (frame.metadata.detached && frame.metadata.originalParent) {
+        frame.setParent(frame.metadata.originalParent);
+        frame.metadata.detached = false;
+      }
+      if (frame.metadata.homePosition) frame.position.copyFrom(frame.metadata.homePosition);
+      if (frame.metadata.homeRotation) frame.rotationQuaternion = frame.metadata.homeRotation.clone();
+      frame.scaling.copyFrom(frame.metadata.baseScale || BABYLON.Vector3.One());
+      frame.metadata.pull = null;
+      frame.metadata.superSelected = false;
+      frame.metadata.superProgress = 0;
+      frame.metadata.superTarget = 0;
+      updatePlaceholderVisibility(frame);
+    }
+
+    function computeHomeWorld(frame) {
+      if (!frame?.metadata?.homePosition) return null;
+      framesRoot.computeWorldMatrix(true);
+      return BABYLON.Vector3.TransformCoordinates(frame.metadata.homePosition, framesRoot.getWorldMatrix());
+    }
+
+    function computePullControl(from) {
+      return new BABYLON.Vector3(
+        from.x * 0.35,
+        BABYLON.Scalar.Lerp(from.y, pedestalPosition.y + 0.2, 0.6),
+        BABYLON.Scalar.Lerp(from.z, PULL_TARGET.z, 0.4)
+      );
+    }
+
+    function setSuperState(frame, target) {
+      if (!frame?.metadata) return;
+      const meta = frame.metadata;
+      const clamped = BABYLON.Scalar.Clamp(target, 0, 1);
+      meta.superTarget = clamped;
+      if (clamped > 0) {
+        meta.superSelected = true;
+        animatingFrames.add(frame);
+      } else if (clamped === 0 && meta.superProgress <= 0.0001) {
+        meta.superSelected = false;
+      }
+    }
+
+    function beginDismiss(frame) {
+      if (!frame || !frame.metadata) return;
+      const pull = frame.metadata.pull;
+      if (!pull) {
+        resetFrame(frame);
+        applyBorderState(frame);
+        if (hoveredFrame) applyBorderState(hoveredFrame);
+        return;
+      }
+      setSuperState(frame, 0);
+      const homeWorld = computeHomeWorld(frame);
+      if (homeWorld) {
+        if (pull.start?.copyFrom) {
+          pull.start.copyFrom(homeWorld);
+        } else {
+          pull.start = homeWorld.clone();
+        }
+        const control = computePullControl(homeWorld);
+        if (pull.control?.copyFrom) {
+          pull.control.copyFrom(control);
+        } else {
+          pull.control = control;
+        }
+      }
+      pull.direction = -1;
+      animatingFrames.add(frame);
+      if (frame === activeFrame) {
+        activeFrame = null;
+      }
+      applyBorderState(frame);
+      if (hoveredFrame) applyBorderState(hoveredFrame);
+    }
+
+    function beginPull(frame) {
+      if (!frame || !frame.metadata || !frame.metadata.homePosition) return;
+      if (!frame.metadata.detached) {
+        const parent = frame.parent;
+        const worldPos = frame.getAbsolutePosition().clone();
+        const worldRot = frame.absoluteRotationQuaternion ? frame.absoluteRotationQuaternion.clone() : (frame.rotationQuaternion ? frame.rotationQuaternion.clone() : BABYLON.Quaternion.Identity());
+        frame.metadata.originalParent = parent || framesRoot;
+        frame.setParent(null);
+        frame.position.copyFrom(worldPos);
+        frame.rotationQuaternion = worldRot;
+        frame.metadata.detached = true;
+      }
+      setSuperState(frame, 0);
+      frame.metadata.superProgress = 0;
+      frame.metadata.superSelected = false;
+      const homeWorld = computeHomeWorld(frame) || frame.getAbsolutePosition().clone();
+      frame.position.copyFrom(homeWorld);
+      const control = computePullControl(homeWorld);
+
+      frame.metadata.pull = {
+        progress: 0,
+        direction: 1,
+        forwardSpeed: 1.6,
+        returnSpeed: 7.4,
+        start: homeWorld.clone(),
+        control,
+        end: PULL_TARGET.clone()
+      };
+
+      animatingFrames.add(frame);
+      activeFrame = frame;
+      applyBorderState(frame);
+      if (hoveredFrame && hoveredFrame !== frame) applyBorderState(hoveredFrame);
+      pendingHighRes.add(frame);
+    }
+
+    function startPull(frame) {
+      if (!frame || !frame.metadata || !frame.metadata.homePosition) return;
+
+      if (frame === activeFrame) {
+        const pull = frame.metadata.pull;
+        if (!pull) return;
+        if (pull.direction === 0 && pull.progress >= 1) {
+          const target = (frame.metadata.superSelected || (frame.metadata.superTarget ?? 0) >= 1) ? 0 : 1;
+          setSuperState(frame, target);
+          animatingFrames.add(frame);
+          return;
+        }
+        pull.direction = pull.direction < 0 ? 1 : (pull.direction === 0 ? -1 : 1);
+        animatingFrames.add(frame);
+        if (pull.direction < 0) {
+          activeFrame = null;
+        }
+        applyBorderState(frame);
+        return;
+      }
+
+      if (pendingPullTimer) {
+        clearTimeout(pendingPullTimer);
+        pendingPullTimer = null;
+      }
+
+      if (animatingFrames.has(frame)) {
+        const pull = frame.metadata.pull;
+        if (pull) {
+          pull.direction = 1;
+          animatingFrames.add(frame);
+        }
+      }
+
+      if (activeFrame) {
+        beginDismiss(activeFrame);
+      }
+
+      pendingPullTimer = setTimeout(() => {
+        pendingPullTimer = null;
+        beginPull(frame);
+      }, PULL_DELAY_MS);
+    }
+
+    function sendBackSelected() {
+      if (!activeFrame) return;
+      beginDismiss(activeFrame);
+    }
+
+    function updatePullFrame(frame, dt) {
+      if (!frame || !frame.metadata) {
+        animatingFrames.delete(frame);
+        return;
+      }
+      const pull = frame.metadata.pull;
+      if (!pull) {
+        animatingFrames.delete(frame);
+        return;
+      }
+
+      const dir = pull.direction || 0;
+      if (dir !== 0) {
+        const speed = dir > 0 ? pull.forwardSpeed : pull.returnSpeed;
+        pull.progress = BABYLON.Scalar.Clamp(pull.progress + dt * speed * dir, 0, 1);
+      }
+      const t = pull.progress;
+      const u = BABYLON.Scalar.SmoothStep(0, 1, t);
+      const inv = 1 - u;
+
+      pull.start.scaleToRef(inv * inv, tmpV0);
+      pull.control.scaleToRef(2 * inv * u, tmpV1);
+      pull.end.scaleToRef(u * u, tmpV2);
+      tmpV0.addInPlace(tmpV1);
+      tmpV0.addInPlace(tmpV2);
+      const basePosition = tmpV0;
+
+      const superProgress = frame.metadata.superProgress ?? 0;
+      const superTarget = frame.metadata.superTarget ?? 0;
+      const superRate = 6;
+      if (superProgress !== superTarget) {
+        const delta = superTarget - superProgress;
+        const step = BABYLON.Scalar.Clamp(delta, -dt * superRate, dt * superRate);
+        frame.metadata.superProgress = BABYLON.Scalar.Clamp(superProgress + step, 0, 1);
+      }
+      const currentSuper = frame.metadata.superProgress ?? 0;
+      if (frame.metadata.superTarget === 0 && currentSuper <= 0.0001) {
+        frame.metadata.superProgress = 0;
+        frame.metadata.superSelected = false;
+      }
+
+      frame.position.copyFrom(basePosition);
+      if (currentSuper > 0) {
+        const viewCamera = xrHelper?.baseExperience?.camera ?? camera;
+        tmpV1.copyFrom(basePosition);
+        tmpV1.subtractInPlace(viewCamera.position);
+        if (tmpV1.lengthSquared() > 0.000001) {
+          tmpV1.normalize();
+          frame.position.addInPlace(tmpV1.scale(SUPER_PULLBACK * currentSuper));
+        }
+      }
+
+      let lookAtTarget = tmpV2;
+      if (xrHelper && xrHelper.baseExperience?.camera) {
+        lookAtTarget.copyFrom(xrHelper.baseExperience.camera.position);
+      } else {
+        lookAtTarget.copyFrom(camera.position);
+      }
+      lookAtTarget.y = frame.position.y;
+      frame.lookAt(lookAtTarget);
+
+      const scaleFactor = BABYLON.Scalar.Lerp(1, 1.35, u);
+      const superScaleFactor = BABYLON.Scalar.Lerp(1, SUPER_SCALE, currentSuper);
+      const base = frame.metadata.baseScale || BABYLON.Vector3.One();
+      frame.scaling.x = base.x * scaleFactor * superScaleFactor;
+      frame.scaling.y = base.y * scaleFactor * superScaleFactor;
+      frame.scaling.z = base.z * superScaleFactor;
+      applyBorderState(frame);
+
+      if (dir > 0 && t >= 1) {
+        pull.direction = 0;
+        pull.progress = 1;
+        if (pendingHighRes.has(frame)) {
+          pendingHighRes.delete(frame);
+          ensureHighResTexture(frame);
+        }
+        animatingFrames.delete(frame);
+      } else if (dir < 0 && t <= 0) {
+        resetFrame(frame);
+        animatingFrames.delete(frame);
+        pendingHighRes.delete(frame);
+        applyBorderState(frame);
+        if (hoveredFrame) applyBorderState(hoveredFrame);
+        return;
+      }
+
+      if (pull.direction === 0 && Math.abs((frame.metadata.superProgress ?? 0) - (frame.metadata.superTarget ?? 0)) < 0.0001) {
+        animatingFrames.delete(frame);
+      }
+    }
+
+    function updateAnimations(dt) {
+      if (!animatingFrames.size) return;
+      Array.from(animatingFrames).forEach(frame => updatePullFrame(frame, dt));
+    }
+
+    async function fetchPins(offset=0, limit=FETCH_SIZE) {
+      const url = new URL(PINRY_BASE + '/api/v2/pins/');
+      if (BOARD) url.searchParams.set('board', BOARD);
+      url.searchParams.set('limit', limit);
+      url.searchParams.set('offset', offset);
+
+      const headers = TOKEN ? { 'Authorization': `Token ${TOKEN}` } : {};
+      const resp = await fetch(url, { headers });
+      if (!resp.ok) throw new Error('Pinry HTTP ' + resp.status);
+      const data = await resp.json();
+      const rawItems = Array.isArray(data.results) ? data.results : Array.isArray(data) ? data : data.objects || [];
+      const items = rawItems.map(p => {
+        const std = p.image?.standard;
+        const baseWidth = std?.width || p.image?.width || p.width || p.image_width || null;
+        const baseHeight = std?.height || p.image?.height || p.height || p.image_height || null;
+        const standardUrl = std?.image || p.image?.standard?.image || p.image_url || p.image?.image || p.image || p.media?.image || p.file || null;
+        const fullUrl = p.image?.image || p.image_url || p.media?.image || p.file || standardUrl;
+        const thumbUrl = p.image?.thumbnail?.image || p.image?.square?.image || p.image?.thumbnail || p.thumbnail || p.thumb_url || p.media?.thumbnail || null;
+        const aspect = (baseWidth && baseHeight) ? (baseWidth / baseHeight) : null;
+        return {
+          id: p.id || p.pk || p.slug,
+          title: p.title || p.note || p.description || '',
+          image_url: standardUrl,
+          full_url: fullUrl,
+          thumb_url: thumbUrl,
+          link: p.source || p.url || null,
+          created: p.created || p.date_added || null,
+          width: baseWidth,
+          height: baseHeight,
+          aspect
+        };
+      }).filter(p => p.image_url);
+      return { items, total: data.count ?? data.total ?? null };
+    }
+
+    async function loadMorePins(offset=nextOffset) {
+      if (loadingMore) return;
+      if (totalPins !== null && offset >= totalPins) return;
+      loadingMore = true;
+      try {
+        const labelStart = offset + 1;
+        setStatus(`Loading pins ${labelStart}…`);
+        const { items, total } = await fetchPins(offset);
+        if (typeof total === 'number') totalPins = total;
+        if (items.length) {
+          if (offset === 0) shuffleArray(items);
+          pins = pins.concat(items);
+          nextOffset = offset + items.length;
+          layoutFrames(pins);
+          const totalLabel = totalPins ? ` / ${totalPins}` : '';
+          setStatus(`Loaded ${pins.length}${totalLabel} pins`);
+        } else if (!pins.length) {
+          setStatus('No pins returned.');
+        }
+      } catch (err) {
+        setStatus('Error: ' + err.message + ' (check CORS/token/URL)');
+        console.error('loadMorePins failed', err);
+      } finally {
+        loadingMore = false;
+      }
+    }
+
+    function frameFromMesh(mesh) {
+      if (!mesh) return null;
+      if (mesh.metadata?.frameRoot) return mesh.metadata.frameRoot;
+      let current = mesh.parent;
+      while (current) {
+        if (current.metadata?.pin) return current;
+        current = current.parent;
+      }
+      return null;
+    }
+
+    function isPrimaryController(controller) {
+      if (!controller) return false;
+      if (!primaryController) return false;
+      return controller === primaryController;
+    }
+
+    function onSelect(controller = null) {
+      if (controller && !isPrimaryController(controller)) {
+        appendLog('warn', 'Ignored select from non-primary controller.');
+        return;
+      }
+      if (hoveredFrame) {
+        startPull(hoveredFrame);
+        const pin = hoveredFrame.metadata.pin;
+        const label = pin?.title || pin?.description || pin?.id || '';
+        appendLog('status', `Pulled pin ${label}`);
+      } else if (activeFrame) {
+        sendBackSelected();
+      } else {
+        appendLog('warn', 'Select triggered but nothing targeted.');
+      }
+    }
+
+    function onSqueeze(controller = null) {
+      if (controller && !isPrimaryController(controller)) {
+        appendLog('warn', 'Ignored squeeze from non-primary controller.');
+        return;
+      }
+      sendBackSelected();
+    }
+
+    const xrControllers = new Set();
+    let primaryController = null;
+    function describeHand(controller) {
+      return controller?.motionController?.handedness || controller?.inputSource?.handedness || 'unknown';
+    }
+    function assignPrimaryController(controller, { force = false } = {}) {
+      if (!controller || (!force && controller === primaryController)) return;
+      primaryController = controller;
+      appendLog('status', `Primary controller set (${describeHand(controller)}).`);
+    }
+    function updatePrimaryController(preferred = null) {
+      if (preferred && xrControllers.has(preferred)) {
+        assignPrimaryController(preferred, { force: true });
+        return;
+      }
+      if (primaryController && xrControllers.has(primaryController)) return;
+      const controllers = Array.from(xrControllers);
+      const rightHand = controllers.find(c => describeHand(c) === 'right');
+      if (rightHand) {
+        assignPrimaryController(rightHand, { force: true });
+        return;
+      }
+      const first = controllers[0] || null;
+      if (first) {
+        assignPrimaryController(first, { force: true });
+      } else {
+        primaryController = null;
+        appendLog('warn', 'No primary controller available.');
+      }
+    }
+
+    let xrHelper = null;
+    (async () => {
+      try {
+        xrHelper = await scene.createDefaultXRExperienceAsync({ 
+          floorMeshes: [floor]
+        });
+
+        if (xrHelper.baseExperience.camera.parent) {
+          xrHelper.baseExperience.camera.parent.position = new BABYLON.Vector3(camera.position.x, 0, camera.position.z);
+        }
+
+        setStatus('XR ready. Thumbstick scroll, trigger selects, squeeze sends back.');
+        
+        xrHelper.input.onControllerAddedObservable.add(controller => {
+          xrControllers.add(controller);
+          updatePrimaryController(controller);
+          
+          const pointer = controller.pointer;
+          if (pointer && pointer.material) {
+            pointer.material.disableLighting = true;
+            pointer.material.emissiveColor = new BABYLON.Color3(0.4, 0.8, 1.0);
+          }
+          
+          controller.onMotionControllerInitObservable.add(motion => {
+            try {
+              const profiles = Array.isArray(motion.profiles) ? motion.profiles.join(', ').join(', ') : String(motion.profiles ?? 'unknown');
+              const handedness = motion.handedness || controller.inputSource?.handedness || 'unknown';
+              appendLog('info', `Controller connected (${handedness}): ${profiles}`);
+            } catch (err) {
+              appendLog('warn', 'Controller profile logging failed: ' + err.message);
+            }
+
+            updatePrimaryController(controller);
+
+            // --- Re-adding manual listeners based on your file ---
+            const trigger = motion.getComponent('xr-standard-trigger');
+            if (trigger) {
+              trigger.onButtonStateChangedObservable.add(component => {
+                if (component.changes.pressed && component.pressed) onSelect(controller);
+              });
+            }
+            const squeeze = motion.getComponent('xr-standard-squeeze');
+            if (squeeze) {
+              squeeze.onButtonStateChangedObservable.add(component => {
+                if (component.changes.pressed && component.pressed) onSqueeze(controller);
+              });
+            }
+            // --- End re-add ---
+
+            const thumbstick = motion.getComponent('xr-standard-thumbstick');
+            if (thumbstick) {
+              thumbstick.onAxisValueChangedObservable.add(axes => {
+                const rawY = axes.y || 0;
+                if (Math.abs(rawY) > 0.15) {
+                  scrollVelocity = BABYLON.Scalar.Clamp(
+                    scrollVelocity + rawY * SCROLL_SPEED,
+                    -MAX_SCROLL_SPEED,
+                    MAX_SCROLL_SPEED
+                  );
+                }
+              });
+              thumbstick.onButtonStateChangedObservable.add(component => {
+                if (component.changes.pressed && !component.pressed) scrollVelocity = 0;
+              });
+            }
+          });
+        });
+        
+        xrHelper.input.onControllerRemovedObservable.add(controller => {
+          xrControllers.delete(controller);
+          if (controller === primaryController) {
+            primaryController = null;
+            updatePrimaryController();
+          }
+        });
+
+      } catch (err) {
+        console.error('Failed to create WebXR experience', err);
+        setStatus('WebXR not available. Use mouse to look around.');
+      }
+    })();
+
+    scene.onPointerObservable.add(pointerInfo => {
+      if (pointerInfo.type === BABYLON.PointerEventTypes.POINTERMOVE) {
+        const pick = pointerInfo.pickInfo;
+        if (pick?.hit && pick.pickedMesh && pick.pickedPoint) {
+          const frame = frameFromMesh(pick.pickedMesh);
+          if (frame) {
+            setHoveredFrame(frame);
+            reticle.position.copyFrom(pick.pickedPoint);
+            reticle.isVisible = true;
+            return;
+          }
+        }
+        setHoveredFrame(null);
+        reticle.isVisible = false;
+      } else if (pointerInfo.type === BABYLON.PointerEventTypes.POINTERDOWN) {
+        if (!xrHelper || !xrHelper.baseExperience?.isInXR) onSelect();
+      } else if (pointerInfo.type === BABYLON.PointerEventTypes.POINTERUP) {
+        // Use POINTERUP for desktop squeeze (right-click)
+        if ((!xrHelper || !xrHelper.baseExperience?.isInXR) && pointerInfo.event.button === 2) onSqueeze();
+      }
+    });
+
+    const xrPickRay = new BABYLON.Ray(BABYLON.Vector3.Zero(), BABYLON.Vector3.Zero(), 20);
+    const xrPickPredicate = mesh => !!frameFromMesh(mesh);
+
+    function updateScroll(dt) {
+      const maxOffset = Math.max(0, maxScroll);
+      if (scrollVelocity !== 0) {
+        targetScrollOffset = BABYLON.Scalar.Clamp(targetScrollOffset + scrollVelocity * dt, 0, maxOffset);
+      }
+
+      const distance = targetScrollOffset - scrollOffset;
+      if (Math.abs(distance) > 0.0001) {
+        const lerpAmount = Math.min(1, dt * SCROLL_SMOOTHNESS);
+        scrollOffset = BABYLON.Scalar.Lerp(scrollOffset, targetScrollOffset, lerpAmount);
+        if (Math.abs(targetScrollOffset - scrollOffset) < 0.0001) {
+          scrollOffset = targetScrollOffset;
+        }
+      } else {
+        scrollOffset = targetScrollOffset;
+      }
+
+      framesRoot.position.y = scrollOffset;
+      refreshVisibleFrames();
+
+      scrollVelocity = BABYLON.Scalar.Lerp(scrollVelocity, 0, Math.min(1, dt * 6));
+      if ((targetScrollOffset <= 0 && scrollVelocity < 0) || (targetScrollOffset >= maxOffset && scrollVelocity > 0)) scrollVelocity = 0;
+      if (Math.abs(scrollVelocity) < 0.0005) scrollVelocity = 0;
+
+      if (!loadingMore && (totalPins === null || nextOffset < totalPins)) {
+        const effectiveOffset = Math.max(scrollOffset, targetScrollOffset);
+        if (maxScroll - effectiveOffset < VIEW_HEIGHT * 0.75) loadMorePins();
+      }
+    }
+
+    let lastRayWarning = 0;
+    scene.onBeforeRenderObservable.add(() => {
+      const dt = engine.getDeltaTime() / 1000;
+
+      let bestPick = null;
+      let bestDistance = Infinity;
+
+      if (xrControllers.size) {
+        xrControllers.forEach(controller => {
+          try {
+            const pointer = controller.pointer;
+            if (!pointer) return;
+
+            const origin = pointer.getAbsolutePosition?.() ?? pointer.absolutePosition ?? pointer.position;
+            if (!origin) return;
+            tmpPickOrigin.copyFrom(origin);
+            pointer.getDirectionToRef(BABYLON.Axis.Z, tmpPickDir);
+            tmpPickDir.normalize();
+
+            xrPickRay.origin.copyFrom(tmpPickOrigin);
+            xrPickRay.direction.copyFrom(tmpPickDir);
+
+            const pick = scene.pickWithRay(xrPickRay, xrPickPredicate);
+            if (pick?.hit && pick.distance < bestDistance) {
+              bestPick = pick;
+              bestDistance = pick.distance;
+            }
+          } catch(err) {
+            // Failsafe to prevent controller pose errors from crashing
+            appendLog('warn', 'Raycast error: ' + err.message);
+          }
+        });
+      } else {
+        const now = performance.now();
+        if (now - lastRayWarning > 2000) {
+          appendLog('warn', 'No XR controllers detected. Using desktop pointer only.');
+          lastRayWarning = now;
+        }
+      }
+
+      if (bestPick?.hit && bestPick.pickedMesh && bestPick.pickedPoint) {
+        const frame = frameFromMesh(bestPick.pickedMesh);
+        if (frame) {
+          setHoveredFrame(frame);
+          reticle.position.copyFrom(bestPick.pickedPoint);
+          reticle.isVisible = true;
+        }
+      } else if (!scene.pointerOverMesh) { // Don't hide if desktop mouse is over
+        setHoveredFrame(null);
+        reticle.isVisible = false;
+      }
+      
+      visibleFrames.forEach(frame => {
+        const indicator = frame.metadata?.loadingIndicator;
+        if (indicator?.isVisible) indicator.rotation.z += LOADING_SPIN_SPEED * dt;
+      });
+      if (activeFrame) {
+        const indicator = activeFrame.metadata?.loadingIndicator;
+        if (indicator?.isVisible) indicator.rotation.z += LOADING_SPIN_SPEED * dt;
+      }
+      
+      updateScroll(dt);
+      updateAnimations(dt);
+    });
+
+    engine.runRenderLoop(() => {
+      try {
+        scene.render();
+      } catch (err) {
+        // General render loop crash guard
+        console.error('CRITICAL RENDER LOOP ERROR:', err);
+        appendLog('error', 'RENDER CRASH: ' + err.message);
+        engine.stopRenderLoop();
+      }
+    });
+
+    window.addEventListen
+    er('resize', () => engine.resize());
+
+    loadMorePins(0);
+  </script>
+</body>
+</html>  
